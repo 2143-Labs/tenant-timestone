@@ -1,0 +1,11 @@
+# Your first namespace. Add more as t-timestone-<name> (lowercase, up to 5 in total).
+# Deleting this file does not delete the namespace or its data: the platform owns
+# namespaces, and Argo CD never removes one. To delete a namespace, ask the
+# platform owner (or use the optional kubectl access in README.md).
+# Prune=false keeps it that way even if that ever changes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: t-timestone-web
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
