@@ -264,8 +264,116 @@ spec:
           image: registry.timestone.cloud.2143.me/app:1.0.0
 ```
 
-For CI, copy `pushUser` and `pushPassword` into GitHub Actions secrets and log in
-with `--password-stdin`.
+For CI, no GitHub secret is needed: see
+[CI: pushing from GitHub Actions](#ci-pushing-from-github-actions).
+
+## CI: pushing from GitHub Actions
+
+A workflow logs in to OpenBao with the OIDC token GitHub gives each job, reads
+`kv/registry` and logs Docker in. No password is stored in GitHub. That login can
+read only `kv/registry` and `kv/ci/*`, so keep your app's own secrets (a bot
+token, a database password) elsewhere under `kv/`.
+
+### 1. Allow the repository (once per repository)
+
+You need `gh` and the OpenBao CLI `bao` (`brew install openbao`,
+`nix shell nixpkgs#openbao`, or a release archive from the openbao/openbao
+repository on GitHub). Look up the repository's subject prefix:
+
+```sh
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+```
+
+Then sign in (a browser opens) and write a role that lets that repository's
+`main` branch log in:
+
+```sh
+export BAO_ADDR=https://bao.cloud.2143.me
+bao login -method=oidc -path=oidc -namespace=t-timestone role=tenant
+bao write -namespace=t-timestone auth/github-actions/role/<name> \
+  role_type=jwt user_claim=repository bound_audiences=https://bao.cloud.2143.me \
+  bound_subject='<prefix>:ref:refs/heads/main' \
+  token_policies=github-ci token_ttl=5m
+```
+
+Write each value as `key=value` exactly as above. Roles can only grant
+`github-ci` and must name one repository in `bound_subject`; anything else is
+refused. You cannot read a role back: `bao list -namespace=t-timestone
+auth/github-actions/role` shows the names, and writing the same name again
+replaces it. Runs from any other branch, tag or pull request are refused at the
+login step. A job that sets `environment:` has the subject
+`<prefix>:environment:<environment name>` instead.
+
+### 2. The workflow
+
+`.github/workflows/image.yml`, with `<name>` the role from step 1:
+
+```yaml
+name: image
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: registry-login
+        env:
+          BAO: https://bao.cloud.2143.me/v1/t-timestone
+          ROLE: <name>
+          AUD: https://bao.cloud.2143.me
+        run: |
+          set -euo pipefail
+          jwt=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$jwt"
+          tok=$(jq -n --arg role "$ROLE" --arg jwt "$jwt" '{role: $role, jwt: $jwt}' |
+            curl -sSf -X POST --data @- "$BAO/auth/github-actions/login" | jq -r .auth.client_token)
+          echo "::add-mask::$tok"
+          reg=$(curl -sSf -H "X-Vault-Token: $tok" "$BAO/kv/data/registry")
+          pass=$(jq -r .data.data.pushPassword <<<"$reg")
+          echo "::add-mask::$pass"
+          docker login "$(jq -r .data.data.registry <<<"$reg")" \
+            -u "$(jq -r .data.data.pushUser <<<"$reg")" --password-stdin <<<"$pass"
+          curl -sSf -X POST -H "X-Vault-Token: $tok" "$BAO/auth/token/revoke-self" >/dev/null
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: registry.timestone.cloud.2143.me/app:${{ github.sha }}
+```
+
+To read other values in CI, store them under `kv/ci/<something>` and fetch
+`$BAO/kv/data/ci/<something>` with the same token before the `revoke-self` line.
+
+### 3. A small image
+
+Build in a full image and run in a distroless one from the same Debian release:
+no shell, no package manager, and it already runs as UID 65532, the user in the
+pod example above. Pin both images by digest. For Node:
+
+```dockerfile
+FROM docker.io/library/node:24-trixie-slim@sha256:<digest> AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY src ./src
+
+FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:<digest>
+WORKDIR /app
+COPY --from=build /app /app
+CMD ["src/index.js"]
+```
+
+The distroless Node image's entrypoint is `node`, so `CMD` names only the script.
+For Go use `gcr.io/distroless/static-debian13:nonroot`; for Python,
+`gcr.io/distroless/python3-debian13:nonroot` (entrypoint `python3.13`).
 
 ## What you have
 
