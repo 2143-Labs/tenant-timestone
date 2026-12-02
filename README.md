@@ -194,7 +194,12 @@ Roles or RoleBindings.
 ## Secrets
 
 Store secrets in OpenBao under `kv/`, for example `kv/app` with the keys you need.
-Reference them from a workload with an ExternalSecret against the SecretStore
+Your namespace starts with two examples: `kv/demo` shows where app secrets go,
+and `kv/ci/demo` where values for CI go (see
+[CI: pushing from GitHub Actions](#ci-pushing-from-github-actions)). Only
+`kv/registry` and `kv/ci/*` are readable from CI. You can delete both examples,
+but they come back on the next platform update.
+Reference secrets from a workload with an ExternalSecret against the SecretStore
 `openbao`, which exists in every namespace you create:
 
 ```yaml
@@ -349,8 +354,9 @@ jobs:
           tags: registry.timestone.cloud.2143.me/app:${{ github.sha }}
 ```
 
-To read other values in CI, store them under `kv/ci/<something>` and fetch
-`$BAO/kv/data/ci/<something>` with the same token before the `revoke-self` line.
+To read other values in CI, store them under `kv/ci/<something>` (`kv/ci/demo` is
+an example) and fetch `$BAO/kv/data/ci/<something>` with the same token before the
+`revoke-self` line.
 
 ### 3. A small image
 
