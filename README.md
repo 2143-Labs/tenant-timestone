@@ -142,6 +142,187 @@ The finalizer makes removing this file delete what the Application installed;
 without it the installed objects stay behind. `retry.refresh` makes a failed sync
 retry with your latest commit, so a fix you push is picked up within minutes.
 
+### A site that scales to zero
+
+Any `*.timestone.cloud.2143.me` hostname that none of your HTTPRoutes claims is
+already sent to the platform's KEDA interceptor, so a site can run at zero pods
+and start on the first request: about three seconds for a cold start, a little
+more the first time while the image is pulled, and back to zero after the idle
+period you set. A host that no `InterceptorRoute` claims answers 404.
+
+Four objects make a site: a Deployment with no `replicas`, a Service, an
+`InterceptorRoute` that claims the hostname, and a `ScaledObject` that ties the
+two together. Here the site is called `site`; `deploy/site.yaml`:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: site
+  namespace: t-timestone-web
+spec:
+  # No replicas: KEDA owns the count and starts at zero.
+  selector:
+    matchLabels: {app: site}
+  template:
+    metadata:
+      labels: {app: site}
+    spec:
+      # imagePullSecrets: [{name: registry-pull}]   # with the private registry
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: site
+          # Your image, listening on 8080; this one answers with its own name.
+          image: docker.io/traefik/whoami:v1.12.0
+          args: [--port=8080, --name=site]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: site
+  namespace: t-timestone-web
+spec:
+  selector: {app: site}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: http.keda.sh/v1beta1
+kind: InterceptorRoute
+metadata:
+  name: site
+  namespace: t-timestone-web
+spec:
+  target: {service: site, port: 80}
+  rules:
+    - hosts: [site.timestone.cloud.2143.me]
+  scalingMetric: {concurrency: {targetValue: 100}}
+  # Hold the first request while the pod starts instead of answering 504.
+  timeouts: {readiness: 60s}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: site
+  namespace: t-timestone-web
+spec:
+  scaleTargetRef: {name: site}
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  cooldownPeriod: 300
+  triggers:
+    - type: external-push
+      metadata:
+        scalerAddress: keda-add-ons-http-external-scaler.keda:9090
+        interceptorRoute: site
+```
+
+The platform refuses an `InterceptorRoute` with no rules, with a rule that lists
+no hosts, or with a host that is not exactly one label under
+`timestone.cloud.2143.me`: the interceptor's routing table is shared by every
+tenant. It also refuses a `ScaledObject` with any trigger other than `cpu`,
+`memory`, `cron` or the HTTP add-on's `external-push` to
+`keda-add-ons-http-external-scaler.keda:9090`, and one with an
+`authenticationRef`. An exact-host HTTPRoute of yours outranks the catch-all
+route (Traefik prefers the longer hostname), so a hostname you route yourself
+does not reach the interceptor; a one-character label ties with the catch-all
+route, so avoid those.
+
+[2143-Labs/tenant-ewan](https://github.com/2143-Labs/tenant-ewan) is a full
+example: the chart in `apps/demo/` and the Application and previews in
+`deploy/demo.yaml`.
+
+### Previews for pull requests
+
+Every pull request can get its own site at
+`<site>-<number>.timestone.cloud.2143.me`, built from the PR. An ApplicationSet
+in `t-timestone-argo` creates one Application per PR that carries the label
+`preview`. `deploy/previews.yaml`, with `<site>`, `<owner>` and `<repo>` replaced:
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: <site>-previews
+  namespace: t-timestone-argo
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: <owner>
+          repo: <repo>
+          appSecretName: github-app-2143-labs
+          labels: [preview]
+        # Polling; GitHub does not notify the cluster.
+        requeueAfterSeconds: 120
+  template:
+    metadata:
+      name: "<site>-pr-{{ .number }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: timestone
+      source:
+        # This repository, where the chart lives; <owner>/<repo> above is where
+        # the pull requests are (often the same repository).
+        repoURL: https://github.com/2143-Labs/tenant-timestone.git
+        targetRevision: main
+        path: apps/<site>
+        helm:
+          parameters:
+            - {name: name, value: "<site>-pr-{{ .number }}", forceString: true}
+            - {name: host, value: "<site>-{{ .number }}.timestone.cloud.2143.me", forceString: true}
+            - {name: image.tag, value: "{{ .head_sha }}", forceString: true}
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: t-timestone-web
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}
+        retry: {limit: 5, refresh: true}
+```
+
+The template assumes the chart takes `name`, `host` and `image.tag`, as the one
+in tenant-ewan does. Manifests come from `main`; only the image comes from the
+PR head commit, so a change to the chart itself is previewed after it is merged.
+`appSecretName: github-app-2143-labs` reads pull requests of repositories in
+2143-Labs. For another account, ask the platform owner to install the platform's
+GitHub App there and add its secret, then name that secret.
+
+`project` must be `timestone`: an ApplicationSet cannot deploy into another
+project. If a generated Application names a project you may not use, Argo
+reports `not permitted to use project` and the Application cannot be deleted
+while it carries the `resources-finalizer` finalizer; clear it first (the
+optional kubectl below):
+
+```sh
+kubectl -n t-timestone-argo patch application <name> --type=merge \
+  -p '{"metadata":{"finalizers":null}}'
+```
+
+The CI side needs a workflow on `pull_request` that builds the image tagged with
+the PR head sha and then adds the label (`gh pr edit <number> --add-label
+preview`). It logs in to OpenBao with a role whose subject is
+`<prefix>:pull_request`, named say `<site>-pr`; ask the platform owner for it
+like the `main` role in
+[Allow the repository](#1-allow-the-repository-once-per-repository). A fork PR
+has no write token, so the workflow cannot label it; skip forks and they get no
+preview.
+
+Closing or merging the PR removes the Application and its workload within a few
+minutes, once the generator has polled again.
+
 ### More namespaces
 
 Add a `Namespace` file under `deploy/` named `t-timestone-<name>`. Put the
@@ -357,6 +538,13 @@ jobs:
 To read other values in CI, store them under `kv/ci/<something>` (`kv/ci/demo` is
 an example) and fetch `$BAO/kv/data/ci/<something>` with the same token before the
 `revoke-self` line.
+
+On `main` the workflow can also deploy what it built: rewrite the image-tag line
+in the manifest in this repository, commit it as
+`deploy: <site> <sha> [skip ci]`, and push, as [tenant-ewan's
+workflow](https://github.com/2143-Labs/tenant-ewan/blob/main/.github/workflows/demo.yml)
+does. That push needs `contents: write` in `permissions:`; `[skip ci]` keeps it
+from starting the workflow again.
 
 ### 3. A small image
 
