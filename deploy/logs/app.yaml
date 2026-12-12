@@ -1,0 +1,164 @@
+# image repo: 2143-Labs/timestone-logs
+#
+# The upload endpoint (logs.timestone.cloud.2143.me) and the admin review UI
+# (logreview.timestone.cloud.2143.me), plus the ship sidecar that moves blobs
+# from the spool to SeaweedFS over wg-home. Both containers are the same image;
+# the sidecar runs the `ship` subcommand.
+#
+# The two names must stay distinct: each listener rejects a request whose Host
+# is not its own (421), so the public uploader cannot be pointed at the review
+# UI and vice versa. Argo CD owns this file; the image-bumper rewrites the one
+# line ending in `# image tag`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spool
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      # MAX_SPOOL_BYTES caps what the app will accept (1 GiB); the volume is
+      # headroom for in-flight writes and the shipped-but-not-yet-deleted tail.
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logs
+spec:
+  replicas: 1
+  # The spool is RWO and the app keeps per-IP rate-limit and nonce state in
+  # memory, so never run two.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: logs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: logs
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: registry.timestone.cloud.2143.me/timestone-logs:7e8a7e9 # image tag
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - {name: PORT, value: "8080"}
+            - {name: INTERNAL_ADDR, value: "127.0.0.1:8081"}
+            - {name: LOGS_HOST, value: "logs.timestone.cloud.2143.me"}
+            - {name: REVIEW_HOST, value: "logreview.timestone.cloud.2143.me"}
+            - {name: SPOOL_DIR, value: "/spool"}
+            - {name: MAX_UPLOAD_BYTES, value: "33554432"}
+            - {name: MAX_SPOOL_BYTES, value: "1073741824"}
+            - {name: S3_ENDPOINT, value: "http://192.168.6.31:8333"}
+            - {name: S3_BUCKET, value: "timestone-logs"}
+            - {name: S3_REGION, value: "us-east-1"}
+            - name: S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: s3_access_key}}
+            - name: S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: s3_secret_key}}
+            - {name: KEYS_FILE, value: "/run/secrets/logs/hmac_keys"}
+            - {name: SESSION_KEY_FILE, value: "/run/secrets/logs/session_key"}
+            - {name: INTERNAL_TOKEN_FILE, value: "/run/secrets/logs/internal_token"}
+            - {name: OIDC_ISSUER, value: "https://au.2143.me"}
+            - name: OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: logs, key: oidc_client_id}}
+            - {name: OIDC_REDIRECT_URL, value: "https://logreview.timestone.cloud.2143.me/auth/callback"}
+            - {name: OIDC_CLIENT_SECRET_FILE, value: "/run/secrets/logs/oidc_client_secret"}
+            - {name: OIDC_ALLOWED_GROUP, value: "tenant-timestone-admin"}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: logs-db-app, key: fqdn-uri}}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 256Mi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/logs
+              readOnly: true
+            - name: spool
+              mountPath: /spool
+            - name: tmp
+              mountPath: /tmp
+        - name: ship
+          image: registry.timestone.cloud.2143.me/timestone-logs:7e8a7e9 # image tag
+          args: ["ship"]
+          env:
+            - {name: INTERNAL_URL, value: "http://127.0.0.1:8081"}
+            - {name: POLL, value: "5s"}
+            - {name: S3_ENDPOINT, value: "http://192.168.6.31:8333"}
+            - {name: S3_BUCKET, value: "timestone-logs"}
+            - {name: S3_REGION, value: "us-east-1"}
+            - name: S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: s3_access_key}}
+            - name: S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: s3_secret_key}}
+            - name: INTERNAL_TOKEN
+              valueFrom: {secretKeyRef: {name: logs, key: internal_token}}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 128Mi}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Only the four files the app reads: the Secret also holds the S3 keys
+        # and the OIDC secret, which arrive as env and never as files.
+        - name: secrets
+          secret:
+            secretName: logs
+            defaultMode: 0400
+            items:
+              - {key: hmac_keys, path: hmac_keys}
+              - {key: session_key, path: session_key}
+              - {key: internal_token, path: internal_token}
+              - {key: oidc_client_secret, path: oidc_client_secret}
+        - name: spool
+          persistentVolumeClaim:
+            claimName: spool
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logs
+spec:
+  selector:
+    app.kubernetes.io/name: logs
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
