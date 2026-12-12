@@ -3,6 +3,10 @@
 # anti-affinity keeps them apart. Barman streams WAL and base backups into the
 # same SeaweedFS bucket as the blobs (s3://timestone-logs/db/), reached over
 # wg-home — the reason tenants/timestone.yaml carries `egress.extra`.
+# ObjectStore is in barmancloud.cnpg.io, the plugin's group, not the
+# operator's postgresql.cnpg.io. Both the platform RBAC and the tenant
+# AppProject whitelist name it by group, and the wrong one reads as a
+# permissions error rather than a typo.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
