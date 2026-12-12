@@ -53,7 +53,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: registry.timestone.cloud.2143.me/timestone-logs:d1b021f # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:ca8b64d # image tag
           ports:
             - name: http
               containerPort: 8080
@@ -108,7 +108,7 @@ spec:
             - name: tmp
               mountPath: /tmp
         - name: ship
-          image: registry.timestone.cloud.2143.me/timestone-logs:d1b021f # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:ca8b64d # image tag
           args: ["ship"]
           env:
             - {name: INTERNAL_URL, value: "http://127.0.0.1:8081"}
