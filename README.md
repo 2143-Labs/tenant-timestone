@@ -16,6 +16,10 @@ nothing to install.
   `t-timestone-<name>` (lowercase, at most 5 namespaces in total). See
   `deploy/namespace.yaml` for the first one.
 - Any object without `metadata.namespace` lands in `t-timestone-web`.
+- **Every file under `deploy/` must be a manifest.** The Application loads the directory
+  recursively with no exclusions, and a README or other text file fails to decode as a
+  Kubernetes object, which fails the whole sync. Keep documentation at the repository root
+  (`LOGS.md` is the example).
 - Removing a file deletes the object it described. Namespaces are the exception:
   removing a `Namespace` file never deletes the namespace or its data (see
   [Namespaces](#more-namespaces)).
