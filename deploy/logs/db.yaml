@@ -1,8 +1,8 @@
 # Upload metadata. Two instances so a node loss does not take the review page
 # down; local-path, so each replica has its own volume on its own node and
 # anti-affinity keeps them apart. Barman streams WAL and base backups into the
-# same SeaweedFS bucket as the blobs (s3://timestone-logs/db/), reached over
-# wg-home — the reason tenants/timestone.yaml carries `egress.extra`.
+# the same Cloudflare R2 bucket as the blobs (s3://timestone-logs/db/), over the
+# public internet — no tunnel, so no `egress.extra` in tenants/timestone.yaml.
 # ObjectStore is in barmancloud.cnpg.io, the plugin's group, not the
 # operator's postgresql.cnpg.io. Both the platform RBAC and the tenant
 # AppProject whitelist name it by group, and the wrong one reads as a
@@ -17,10 +17,10 @@ metadata:
 spec:
   configuration:
     destinationPath: s3://timestone-logs/db
-    endpointURL: http://192.168.6.31:8333
+    endpointURL: https://b06cdcb84e95841c9b01e4e54829dd37.r2.cloudflarestorage.com/
     s3Credentials:
-      accessKeyId: {name: logs, key: s3_access_key}
-      secretAccessKey: {name: logs, key: s3_secret_key}
+      accessKeyId: {name: logs, key: cf_access_key}
+      secretAccessKey: {name: logs, key: cf_secret_key}
       region: {name: logs, key: s3_region}
     wal:
       compression: gzip

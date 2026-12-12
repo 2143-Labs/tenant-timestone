@@ -583,12 +583,14 @@ The commands mentioned below run in the optional kubectl shell in the last secti
 |Argo CD Applications|namespace `t-timestone-argo`, project `timestone`|
 |Public hostnames|`*.timestone.cloud.2143.me` (Gateway `t-timestone` in namespace `traefik`, wildcard certificate already issued)|
 |Secrets|OpenBao namespace `t-timestone`, KV mount `kv`; read them with an ExternalSecret against the SecretStore `openbao`, which exists in every namespace you create|
-|Storage|StorageClass `local-path`: a directory on one node, not replicated, and deleted with its namespace. Back up anything you cannot lose. Postgres is available through CloudNativePG: a `Cluster` in a namespace you own, two instances on `local-path`, with WAL and base backups going to a SeaweedFS bucket over the tunnel (`deploy/logs/db.yaml` is the working example).|
+|Storage|StorageClass `local-path`: a directory on one node, not replicated, and deleted with its namespace. Back up anything you cannot lose. Postgres is available through CloudNativePG: a `Cluster` in a namespace you own, two instances on `local-path`, with WAL and base backups going to an S3 bucket (`deploy/logs/db.yaml` is the working example, pointed at Cloudflare R2).|
 
 Every pod runs under gVisor with Pod Security `restricted`. Pods can reach the
-internet and each other, not the Kubernetes API, the nodes or other tenants. The one
-exception is a reviewed egress entry the platform adds to your slice's NetworkPolicy
-(`egress.extra` in `cloud-argo/tenants/timestone.yaml`, port 8333 to the home SeaweedFS).
+internet, each other, and the Kubernetes API on `6443` (the baseline admits it because
+CloudNativePG's instance manager cannot manage a `Cluster` without it; the operator's
+service accounts are unprivileged and its Role covers only its own `Cluster`). Pods
+cannot reach the nodes or other tenants. A reviewed `egress.extra` entry in
+`cloud-argo/tenants/timestone.yaml` can add more, but nothing here needs one.
 Services are ClusterIP only; expose things through an HTTPRoute.
 
 The platform owns the baseline objects in each namespace (the default-deny and

@@ -2,7 +2,8 @@
 #
 # The upload endpoint (logs.timestone.cloud.2143.me) and the admin review UI
 # (logreview.timestone.cloud.2143.me), plus the ship sidecar that moves blobs
-# from the spool to SeaweedFS over wg-home. Both containers are the same image;
+# from the spool to Cloudflare R2 over the public internet (no tunnel). Both
+# containers are the same image;
 # the sidecar runs the `ship` subcommand.
 #
 # The two names must stay distinct: each listener rejects a request whose Host
@@ -53,7 +54,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: registry.timestone.cloud.2143.me/timestone-logs:d1b021f # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:ca8b64d # image tag
           ports:
             - name: http
               containerPort: 8080
@@ -65,13 +66,15 @@ spec:
             - {name: SPOOL_DIR, value: "/spool"}
             - {name: MAX_UPLOAD_BYTES, value: "33554432"}
             - {name: MAX_SPOOL_BYTES, value: "1073741824"}
-            - {name: S3_ENDPOINT, value: "http://192.168.6.31:8333"}
-            - {name: S3_BUCKET, value: "timestone-logs"}
-            - {name: S3_REGION, value: "us-east-1"}
+            - {name: S3_REGION, value: "auto"}
+            - name: S3_ENDPOINT
+              valueFrom: {secretKeyRef: {name: logs, key: cf_endpoint}}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: logs, key: bucket_name}}
             - name: S3_ACCESS_KEY
-              valueFrom: {secretKeyRef: {name: logs, key: s3_access_key}}
+              valueFrom: {secretKeyRef: {name: logs, key: cf_access_key}}
             - name: S3_SECRET_KEY
-              valueFrom: {secretKeyRef: {name: logs, key: s3_secret_key}}
+              valueFrom: {secretKeyRef: {name: logs, key: cf_secret_key}}
             - {name: KEYS_FILE, value: "/run/secrets/logs/hmac_keys"}
             - {name: SESSION_KEY_FILE, value: "/run/secrets/logs/session_key"}
             - {name: INTERNAL_TOKEN_FILE, value: "/run/secrets/logs/internal_token"}
@@ -108,18 +111,20 @@ spec:
             - name: tmp
               mountPath: /tmp
         - name: ship
-          image: registry.timestone.cloud.2143.me/timestone-logs:d1b021f # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:ca8b64d # image tag
           args: ["ship"]
           env:
             - {name: INTERNAL_URL, value: "http://127.0.0.1:8081"}
             - {name: POLL, value: "5s"}
-            - {name: S3_ENDPOINT, value: "http://192.168.6.31:8333"}
-            - {name: S3_BUCKET, value: "timestone-logs"}
-            - {name: S3_REGION, value: "us-east-1"}
+            - {name: S3_REGION, value: "auto"}
+            - name: S3_ENDPOINT
+              valueFrom: {secretKeyRef: {name: logs, key: cf_endpoint}}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: logs, key: bucket_name}}
             - name: S3_ACCESS_KEY
-              valueFrom: {secretKeyRef: {name: logs, key: s3_access_key}}
+              valueFrom: {secretKeyRef: {name: logs, key: cf_access_key}}
             - name: S3_SECRET_KEY
-              valueFrom: {secretKeyRef: {name: logs, key: s3_secret_key}}
+              valueFrom: {secretKeyRef: {name: logs, key: cf_secret_key}}
             - name: INTERNAL_TOKEN
               valueFrom: {secretKeyRef: {name: logs, key: internal_token}}
           resources:
