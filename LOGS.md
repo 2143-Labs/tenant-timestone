@@ -1,8 +1,7 @@
 # logs — upload, shipping and review
 
-> Kept at the repository root on purpose: the tenant's Argo CD Application loads every file
-> under `deploy/` (`directory.recurse: true`, no `exclude`), and a Markdown file there fails to
-> decode as a manifest and blocks the whole sync. Only YAML belongs under `deploy/`.
+> Kept at the repository root because Argo CD loads only manifests under `deploy/`; this file
+> would simply be ignored there.
 
 Two public names in this tenant slice, one Deployment, one database, one bucket in
 the home SeaweedFS.
