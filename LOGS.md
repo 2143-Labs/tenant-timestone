@@ -3,8 +3,8 @@
 > Kept at the repository root because Argo CD loads only manifests under `deploy/`; this file
 > would simply be ignored there.
 
-Two public names in this tenant slice, one Deployment, one database, one bucket in
-the home SeaweedFS.
+Two public names in this tenant slice, one Deployment, one database, one Cloudflare R2
+bucket.
 
 | Name | Serves | Auth |
 |---|---|---|
@@ -22,7 +22,8 @@ upload key never opens the review page and a review session never reaches the up
   upload except a rate-limit 429 becomes a `rejected` row with a `reject_reason`, so a
   flood of bad signatures is visible in the review page instead of only in logs.
 - **`ship`** — the same image with `args: ["ship"]`. Polls the app over `127.0.0.1:8081`
-  with a bearer token, PUTs each blob to `s3://timestone-logs/logs/...` over `wg-home`,
+  with a bearer token, PUTs each blob to `s3://timestone-logs/logs/...` over the public
+  internet,
   `HEAD`s it, then acks. On success the app marks the row `shipped` and deletes the spool
   file; on failure it increments `attempts`, stores `last_error`, and at the twelfth
   attempt marks the row `failed` and keeps the file.
@@ -31,11 +32,13 @@ upload key never opens the review page and a review session never reaches the up
 - **`logs-db-backup` / `logs-db-daily`** — Barman streams WAL and takes a base backup at
   04:17 UTC into `s3://timestone-logs/db/`, 14-day retention.
 
-The S3 path exists because the tenant's NetworkPolicy excludes `192.168.0.0/16`; the
-`egress.extra` entry in `cloud-argo/tenants/timestone.yaml` is the reviewed exception, and
-the router's `wg: platform -> seaweed s3` rule plus the tunnel peer in
-`dotfiles/nixos/platform/wg-home-peers.nix` are its other half. Pod traffic is masqueraded
-to the node's `wg-home` address, so nothing routes the cluster's pod CIDR into the home LAN.
+The object store is Cloudflare R2, reached over the public internet, so this workload needs
+no tunnel and no `egress.extra` exception in `cloud-argo/tenants/timestone.yaml`: the tenant
+baseline already permits outbound 443. Endpoint, bucket and credentials come from the
+`cf_endpoint`, `bucket_name`, `cf_access_key` and `cf_secret_key` keys of `kv/timestone-logs`;
+`S3_REGION` is the literal `auto`, which is what R2 signs with. The endpoint is stored with a
+trailing slash, and the client trims it — path-style addressing would otherwise sign
+`//bucket/key`.
 
 ## The upload contract
 
@@ -115,7 +118,7 @@ drive-by posting, and the ring lets a leaked id be dropped without losing data.
 
 | Symptom | Look at | Do |
 |---|---|---|
-| Uploads 507 | `/readyz` (`pending`), `kubectl -n t-timestone-web exec deploy/logs -c app -- df -h /spool` | the tunnel or SeaweedFS is down; nothing to do but wait — the spool drains when shipping resumes |
+| Uploads 507 | `/readyz` (`pending`), `kubectl -n t-timestone-web exec deploy/logs -c app -- df -h /spool` | R2 is unreachable; nothing to do but wait — the spool drains when shipping resumes |
 | `pending` climbing | `ship` container logs | `401` means the internal token drifted between containers; a permanent S3 error marks rows `failed` at attempt 12 |
 | Rows stuck `failed` | review page, `last_error` | fix the cause, then `PUT` the blob by hand or re-upload; the file is still on the spool |
 | Review page 403 after login | `/readyz`, the `groups` claim | the Pocket ID user is not in `tenant-timestone-admin` |
