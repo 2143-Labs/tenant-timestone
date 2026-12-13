@@ -40,6 +40,26 @@ baseline already permits outbound 443. Endpoint, bucket and credentials come fro
 trailing slash, and the client trims it — path-style addressing would otherwise sign
 `//bucket/key`.
 
+## One operational hazard: a sync that changes nothing
+
+Twice during the first deploy the Application reported `Synced` at the right revision while the
+live objects still had the previous spec: the Deployment kept the old `S3_*` env, and the
+ObjectStore kept the old endpoint. A hard refresh did not change the verdict; deleting the
+object made Argo recreate it from git with the correct spec, so its desired state was right and
+the *apply* was the no-op. The controller's log shows `serverSideApply:false` and only an entry
+for objects it actually sent.
+
+If a change lands in git and the cluster does not move, compare before trusting the badge:
+
+```sh
+git -C tenant-timestone pull
+kubectl -n t-timestone-web diff -f deploy/logs/app.yaml
+```
+
+A non-empty diff on a `Synced` Application is this bug. Deleting the affected object forces the
+recreate and is safe for everything here except the `Cluster` (which rolls instances, so prefer
+patching that one).
+
 ## The upload contract
 
 Headers, all required:
