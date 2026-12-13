@@ -1,13 +1,13 @@
 # image repo: 2143-Labs/timestone-logs
 #
-# The admin review UI (logreview.timestone.cloud.2143.me) and the logloader
-# CronJob that indexes the objects the mod uploads through logs.hero.rehab into
-# the R2 bucket. Both run the same image: the Deployment runs `serve` (the
-# image's ENTRYPOINT), the CronJob runs `/logloader load`.
+# The admin review UI (logreview.timestone.cloud.2143.me) and logloader, which
+# indexes the objects the mod uploads through logs.hero.rehab into the R2
+# bucket. Both run the same image: logreview runs `serve` (the image's
+# ENTRYPOINT), logloader runs `/logloader load --every=5m`.
 #
 # The review host rejects a request whose Host is not its own (421), so the UI
 # cannot be reached through another tenant hostname. Argo CD owns this file;
-# the image-bumper rewrites every line ending in `# image tag`, so the CronJob
+# the image-bumper rewrites every line ending in `# image tag`, so logloader
 # lives here rather than in a file of its own.
 apiVersion: apps/v1
 kind: Deployment
@@ -106,61 +106,58 @@ spec:
       port: 80
       targetPort: http
 ---
-# Every 5 minutes: list crash/ and log/, then parse whatever is new. Forbid
-# keeps two passes from overlapping; a pass that dies is retried by the next
-# tick, because the index is an upsert and processing is idempotent.
-apiVersion: batch/v1
-kind: CronJob
+# The loader: one pass every 5 minutes. It is a Deployment rather than a
+# CronJob because a pod created a second ago cannot reach the database yet (the
+# node programs the tenant's network policy chains asynchronously, so the first
+# connect is refused); a long-lived process pays that once, and --every retries
+# the startup connect until the database answers.
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: logloader
 spec:
-  schedule: "*/5 * * * *"
-  concurrencyPolicy: Forbid
-  startingDeadlineSeconds: 120
-  successfulJobsHistoryLimit: 1
-  failedJobsHistoryLimit: 3
-  jobTemplate:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: logloader
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: logloader
     spec:
-      backoffLimit: 0
-      activeDeadlineSeconds: 600
-      ttlSecondsAfterFinished: 86400
-      template:
-        metadata:
-          labels:
-            app.kubernetes.io/name: logloader
-        spec:
-          restartPolicy: Never
-          automountServiceAccountToken: false
-          imagePullSecrets:
-            - name: registry-pull
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: loader
+          image: registry.timestone.cloud.2143.me/timestone-logs:caa493b # image tag
+          # The image's ENTRYPOINT is /logs, so the command is explicit.
+          command: ["/logloader", "load", "--every=5m", "--batch=25"]
+          env:
+            - {name: S3_REGION, value: "auto"}
+            - name: S3_ENDPOINT
+              valueFrom: {secretKeyRef: {name: logs, key: cf_endpoint}}
+            - name: S3_BUCKET
+              valueFrom: {secretKeyRef: {name: logs, key: bucket_name}}
+            - name: S3_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: cf_access_key}}
+            - name: S3_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: logs, key: cf_secret_key}}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: logs-db-app, key: fqdn-uri}}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            seccompProfile:
-              type: RuntimeDefault
-          containers:
-            - name: loader
-              image: registry.timestone.cloud.2143.me/timestone-logs:caa493b # image tag
-              # The image's ENTRYPOINT is /logs, so the command is explicit.
-              command: ["/logloader", "load", "--batch=25"]
-              env:
-                - {name: S3_REGION, value: "auto"}
-                - name: S3_ENDPOINT
-                  valueFrom: {secretKeyRef: {name: logs, key: cf_endpoint}}
-                - name: S3_BUCKET
-                  valueFrom: {secretKeyRef: {name: logs, key: bucket_name}}
-                - name: S3_ACCESS_KEY
-                  valueFrom: {secretKeyRef: {name: logs, key: cf_access_key}}
-                - name: S3_SECRET_KEY
-                  valueFrom: {secretKeyRef: {name: logs, key: cf_secret_key}}
-                - name: DATABASE_URL
-                  valueFrom: {secretKeyRef: {name: logs-db-app, key: fqdn-uri}}
-              resources:
-                requests: {cpu: 100m, memory: 128Mi}
-                limits: {cpu: "1", memory: 1Gi}
-              securityContext:
-                readOnlyRootFilesystem: true
-                allowPrivilegeEscalation: false
-                capabilities:
-                  drop: [ALL]
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
