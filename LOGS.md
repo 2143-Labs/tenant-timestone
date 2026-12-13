@@ -148,7 +148,7 @@ drive-by posting, and the ring lets a leaked id be dropped without losing data.
 | Uploads 507 | `/readyz` (`pending`), `kubectl -n t-timestone-web exec deploy/logs -c app -- df -h /spool` | R2 is unreachable; nothing to do but wait — the spool drains when shipping resumes |
 | `pending` climbing | `ship` container logs | `401` means the internal token drifted between containers; a permanent S3 error marks rows `failed` at attempt 12 |
 | Rows stuck `failed` | review page, `last_error` | fix the cause, then `PUT` the blob by hand or re-upload; the file is still on the spool |
-| Review page 403 after login | `/readyz`, the `groups` claim | the Pocket ID user is not in `tenant-timestone-admin` |
+| Review page 403 after login ("you are not in tenant-timestone-admin") | the app log line `not in the allowed group`, which prints the claims received | read it before believing the message: if `groups` is empty the cause is the *scope*, not the membership. The app must request `groups` at the identity provider (`loginScope` in `oidc.go`, fixed in `09ebe6d`) — Pocket ID only sends the claim when it is asked for. If the claim carries a display name ("Cloud Timestone") rather than the slug, change `OIDC_ALLOWED_GROUP` instead |
 | Review page 500 | app logs, `DATABASE_URL` | `logs-db` not Ready: `kubectl -n t-timestone-web get cluster logs-db` |
 
 Logs are evidence: the bucket has no lifecycle rule and nothing here deletes an object.
