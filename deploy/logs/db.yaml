@@ -69,20 +69,12 @@ spec:
   postgresql:
     pg_hba:
       - host all all 0.0.0.0/0 scram-sha-256
-  # The barman plugin is disabled for now. With it on, the operator's
-  # require_wal_archiving_plugin_delete loop deletes instances that came up
-  # without the injected sidecar, so logs-db-1 never stopped flapping and the
-  # Cluster never reached Ready. The ObjectStore and ScheduledBackup below stay
-  # in place (they are valid and the bucket is reachable — a Job with the same
-  # credentials lists it), so re-enabling is:
-  #
-  #   plugins:
-  #     - name: barman-cloud.cloudnative-pg.io
-  #       enabled: true
-  #       isWALArchiver: true
-  #       parameters: {barmanObjectName: logs-db-backup}
-  #
-  # once the sidecar injection is understood. Until then the database has no PITR.
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      enabled: true
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: logs-db-backup
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -92,11 +84,10 @@ metadata:
     # after the Cluster has rolled with the plugin
     argocd.argoproj.io/sync-wave: "1"
 spec:
-  # Suspended while the archiver plugin is off; a run without it fails.
-  suspend: true
+
   # six-field cron, seconds first, UTC: 04:17 every day
   schedule: "0 17 4 * * *"
-  immediate: false
+  immediate: true
   backupOwnerReference: self
   cluster:
     name: logs-db
