@@ -29,8 +29,15 @@ upload key never opens the review page and a review session never reaches the up
   attempt marks the row `failed` and keeps the file.
 - **`logs-db`** — CloudNativePG, 2 instances, `local-path`, anti-affinity by hostname.
   `logs-db-app` (rendered by the operator) holds the connection string in `fqdn-uri`.
-- **`logs-db-backup` / `logs-db-daily`** — Barman streams WAL and takes a base backup at
-  04:17 UTC into `s3://timestone-logs/db/`, 14-day retention.
+- **native Barman** (`spec.backup.barmanObjectStore` on the `Cluster`, plus `logs-db-daily`) —
+  streams WAL and takes a base backup at 04:17 UTC into `s3://timestone-logs/db/`, 14-day
+  retention. It is the *in-tree* form deliberately: the Barman Cloud **plugin** cannot work
+  here, because it hands the instance manager a unix socket in a shared volume and under
+  gVisor that volume is a 9p mount where the socket never appears — the sidecar logs
+  `Starting plugin listener` while the manager reports `wal archive plugin is not available`
+  forever, and the operator then cycles instance Pods. In-tree barman runs `barman-cloud`
+  inside the postgres container, so there is no socket. It is deprecated upstream (removed in
+  CloudNativePG 1.32), which is a migration to schedule rather than a detail to forget.
 
 The object store is Cloudflare R2, reached over the public internet, so this workload needs
 no tunnel and no `egress.extra` exception in `cloud-argo/tenants/timestone.yaml`: the tenant
