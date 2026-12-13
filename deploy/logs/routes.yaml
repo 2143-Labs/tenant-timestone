@@ -1,24 +1,10 @@
-# Both hostnames sit under the tenant wildcard, so they ride the existing
-# `wildcard` listener on Gateway t-timestone; no per-host certificate and no
-# new DNS. The app's own Host checks (421 on anything else) are the second
-# half: an uploader request that reaches the review listener, or the reverse,
-# is refused rather than served.
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: logs-upload
-spec:
-  parentRefs:
-    - name: t-timestone
-      namespace: traefik
-      sectionName: wildcard
-  hostnames:
-    - logs.timestone.cloud.2143.me
-  rules:
-    - backendRefs:
-        - name: logs
-          port: 80
----
+# The review UI sits under the tenant wildcard, so it rides the existing
+# `wildcard` listener on Gateway t-timestone: no per-host certificate and no new
+# DNS. The app's own Host check (421 on anything else) is the second half.
+#
+# The upload hostname (logs.timestone.cloud.2143.me) is retired: the mod uploads
+# to upstream's Worker at logs.hero.rehab, which writes to the R2 bucket this
+# service reads.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -32,5 +18,5 @@ spec:
     - logreview.timestone.cloud.2143.me
   rules:
     - backendRefs:
-        - name: logs
+        - name: logreview
           port: 80
