@@ -7,36 +7,6 @@
 # operator's postgresql.cnpg.io. Both the platform RBAC and the tenant
 # AppProject whitelist name it by group, and the wrong one reads as a
 # permissions error rather than a typo.
-apiVersion: barmancloud.cnpg.io/v1
-kind: ObjectStore
-metadata:
-  name: logs-db-backup
-  annotations:
-    # must exist before the Cluster starts asking for a WAL archiver
-    argocd.argoproj.io/sync-wave: "-1"
-spec:
-  configuration:
-    destinationPath: s3://timestone-logs/db
-    endpointURL: https://b06cdcb84e95841c9b01e4e54829dd37.r2.cloudflarestorage.com/
-    s3Credentials:
-      accessKeyId: {name: logs, key: cf_access_key}
-      secretAccessKey: {name: logs, key: cf_secret_key}
-      region: {name: logs, key: s3_region}
-    wal:
-      compression: gzip
-    data:
-      compression: gzip
-      jobs: 1
-  # Fourteen days of point-in-time recovery; the bucket has no lifecycle rule,
-  # so this is the only thing that expires a backup. It is a spec-level field of
-  # ObjectStore, not one of configuration.data — barmancloud.cnpg.io/v1 prunes an
-  # unknown field silently, which would leave retention off entirely.
-  retentionPolicy: "14d"
-  instanceSidecarConfiguration:
-    resources:
-      requests: {cpu: 20m, memory: 64Mi}
-      limits: {memory: 256Mi}
----
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -69,28 +39,40 @@ spec:
   postgresql:
     pg_hba:
       - host all all 0.0.0.0/0 scram-sha-256
-  plugins:
-    - name: barman-cloud.cloudnative-pg.io
-      enabled: true
-      isWALArchiver: true
-      parameters:
-        barmanObjectName: logs-db-backup
+  # Native (in-tree) Barman Cloud, not the plugin. The plugin talks to the
+  # instance manager over a unix socket in a shared volume, and under gVisor that
+  # volume is a 9p mount where the socket never appears: the sidecar logs
+  # "Starting plugin listener" and the instance manager answers "wal archive
+  # plugin is not available" forever. In-tree barman runs barman-cloud inside the
+  # postgres container, so there is no socket. It is deprecated (removed in
+  # CloudNativePG 1.32), which is the migration to schedule when gVisor grows a
+  # working socket path or the database moves off gVisor.
+  backup:
+    retentionPolicy: "14d"
+    barmanObjectStore:
+      destinationPath: s3://timestone-logs/db
+      endpointURL: https://b06cdcb84e95841c9b01e4e54829dd37.r2.cloudflarestorage.com/
+      s3Credentials:
+        accessKeyId: {name: logs, key: cf_access_key}
+        secretAccessKey: {name: logs, key: cf_secret_key}
+        region: {name: logs, key: s3_region}
+      wal:
+        compression: gzip
+      data:
+        compression: gzip
+        jobs: 1
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
   name: logs-db-daily
   annotations:
-    # after the Cluster has rolled with the plugin
     argocd.argoproj.io/sync-wave: "1"
 spec:
-
   # six-field cron, seconds first, UTC: 04:17 every day
   schedule: "0 17 4 * * *"
   immediate: true
   backupOwnerReference: self
   cluster:
     name: logs-db
-  method: plugin
-  pluginConfiguration:
-    name: barman-cloud.cloudnative-pg.io
+  method: barmanObjectStore
