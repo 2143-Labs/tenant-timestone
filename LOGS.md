@@ -9,16 +9,18 @@ bucket, parses what it finds, and serves it to a signed-in admin.
 
 ```
 umvc3.exe (+ Timestone.asi)
-  │  POST https://logs.hero.rehab/upload/{crash,log}   x-timestone-version, x-timestone-install
+  │  POST https://logs.hero.rehab/upload/{crash,log,desync,crashreplay}
+  │  x-timestone-version, x-timestone-install, x-timestone-sent; a desync also -match and -game
   ▼
 Cloudflare Worker (tilderain/Timestone, tools/log_worker/worker.js)
-  │  caps 1 000 000 B crash / 2 000 000 B log (compressed), 4 uploads/min per IP,
-  │  one Discord line per upload, body must look like a crash or a session log
+  │  caps 1 000 000 B crash / 2 000 000 B log / 300 000 B replay (compressed), 4 uploads/min per IP,
+  │  one Discord line per upload, body must look like a crash, a session log or a replay
   ▼
-R2 bucket timestone-logs:  crash/<version>/<YYYY-MM-DD>/<install>-<uuid>.log[.gz]
-                           log/<version>/<YYYY-MM-DD>/<install>-<uuid>.log[.gz]
+R2 bucket timestone-logs:  crash|log/<version>/<YYYY-MM-DD>/<install>-<uuid>[-manual|-auto].log[.gz]
+                           crash|desync/<version>/<YYYY-MM-DD>/<install>-<uuid>[-manual|-auto].tsr[.gz]
+                           (a desync name may start with <match>-g<game>-)
   ▼  logloader, one pass every 5 minutes
-Postgres (CNPG logs-db): objects, crash_facts, session_facts, analyses
+Postgres (CNPG logs-db): objects, crash_facts, session_facts, replay_facts, analyses
   ▼
 logreview.timestone.cloud.2143.me — Pocket ID login, group tenant-timestone-admin
 ```
@@ -30,8 +32,9 @@ logreview.timestone.cloud.2143.me — Pocket ID login, group tenant-timestone-ad
   `/`, an object's facts are `/object/<id>`, and `/object/<id>/raw` streams the stored body
   (gzip bytes exactly as the Worker wrote them). `/healthz` and `/readyz` answer on any Host.
 - **`logloader`** — the same image, `command: ["/logloader", "load", "--every=5m"]`. Each pass
-  lists `crash/` and `log/`, upserts what is new, then parses whatever is due and records one
-  `rules` analysis per object. A model analyzer runs only if `LOGLOADER_MODEL_URL` is set.
+  lists `crash/`, `log/` and `desync/`, upserts what is new, then parses whatever is due and
+  records one `rules` analysis per crash or log. A replay gets its `replay_facts` and no analysis.
+  A model analyzer runs only if `LOGLOADER_MODEL_URL` is set.
 - **`logs-db`** — CloudNativePG, 2 instances, `local-path`, anti-affinity by hostname.
   `logs-db-app` (rendered by the operator) holds the connection string in `fqdn-uri`.
 - **native Barman** (`spec.backup.barmanObjectStore` on the `Cluster`, plus `logs-db-daily`) —
@@ -48,7 +51,8 @@ Why a Deployment for the loader rather than a CronJob: a pod created seconds ago
 the database. The node programs this namespace's network-policy chains asynchronously, so the
 first connection is refused (reproducible: refused at t=0, reachable at t=10 s). A 5-minute
 CronJob therefore died at startup every time; a long-lived process pays that once, and
-`--every` retries the startup connect until the database answers.
+`--every` retries the startup connect until the database answers. `logreview` retries its own
+startup connect the same way, every 2 s.
 
 The bucket is Cloudflare R2, reached over the public internet, so this workload needs no tunnel
 and no `egress.extra` exception in `cloud-argo/tenants/timestone.yaml`: the tenant baseline
@@ -65,7 +69,10 @@ crash/0.6.100/2026-12-13/7148ca4a7148ca4a7148ca4a7148ca4a-6f1c2d3e-0000-4000-800
  kind    version    day                 install id                       uuid                gzip
 ```
 
-- **kind** — `crash` or `log`, which tells the loader which parser and facts table to use.
+- **kind** — the first segment, plus the extension: `crash`, `log`, `desync`, or `crashreplay` for a
+  `.tsr` under `crash/` (the replay of the netplay game that crashed). It tells the loader which
+  parser and facts table to use. A `.tsr` body is a binary TSRP replay, not text, so the review page
+  offers only its facts and the raw download.
 - **version** — the `x-timestone-version` header with everything but digits and dots stripped,
   cut to 16 characters, or `unknown`. The body's own `TIMESTONE_VERSION=` line is stored
   separately as `version_body`; the UI shows that and falls back to this.
@@ -73,8 +80,15 @@ crash/0.6.100/2026-12-13/7148ca4a7148ca4a7148ca4a7148ca4a-6f1c2d3e-0000-4000-800
   crash happened.
 - **install id** — the `x-timestone-install` header when it is 32 hex characters, else
   `anonymous`. It groups a machine's uploads without naming it.
-- **gzip** — the Worker gzips nothing itself; the mod sends a gzip body and the Worker names it
-  `.log.gz`. The loader sniffs `1f 8b`, so a mislabelled body still decompresses.
+- **match and game** — a `desync/` name may start with `<match>-g<game>-` (16 hex characters and the
+  game's number, from `x-timestone-match` and `x-timestone-game`), so both players' replays of one
+  game list side by side. The loader accepts the prefix and does not store it; `replay_facts` has
+  the match and game from the replay itself.
+- **`-manual` / `-auto`** — after the uuid, from the `x-timestone-sent` header: the player sent the
+  file by hand, or the mod did. Older versions send no header and their names have no ending. The
+  loader accepts it and does not store it.
+- **gzip** — the Worker gzips nothing itself; the mod sends a gzip body and the Worker adds `.gz` to
+  the name. The loader sniffs `1f 8b`, so a mislabelled body still decompresses.
 
 The legacy `logs/<yyyy>/<mm>/<dd>/<file>` prefix (7 objects from the retired HMAC upload path)
 does not match this layout and is deliberately not indexed by the loader's `--prefixes`.
@@ -83,9 +97,10 @@ does not match this layout and is deliberately not indexed by the loader's `--pr
 
 | Table | One row per | Filled from |
 |---|---|---|
-| `objects` | R2 object | the listing and the key: `bucket,key` unique, `etag`, `kind`, `version_key`, `install_id`, `day`, `size_bytes`, `last_modified`, `gzip`, `status` (`new`/`parsed`/`failed`), `attempts`, `last_error` |
+| `objects` | R2 object | the listing and the key: `bucket,key` unique, `etag`, `kind` (`crash`/`log`/`desync`/`crashreplay`), `version_key`, `install_id`, `day`, `size_bytes`, `last_modified`, `gzip`, `status` (`new`/`parsed`/`failed`), `attempts`, `last_error` |
 | `crash_facts` | crash body | `version_body`, `commit`, `reason`, `code`, `module`, `module_offset`, `backtrace` (jsonb), `registers` (jsonb), `loaded_characters` |
 | `session_facts` | session log | `version_body`, `windows_build`, `cpu`, `logical_cores`, `memory_mb`, `power_source`, `started_at`, `line_count`, `error_lines` (jsonb) |
+| `replay_facts` | replay (`desync`, `crashreplay`) | the 384-byte TSRP header: `build`, `commit`, `started_at`, `frames`, `desync_frame`, `crash_frame`, `end_reason`, `winner` (255 = none), `local_side`, `game_id`, `match_id` (empty in older files), `chars` (jsonb, character ids by team) |
 | `analyses` | (object, analyzer, version) | `output` (jsonb), `score` |
 
 A changed `etag` means the object was rewritten, so it goes back to `new` with a fresh attempt
@@ -115,6 +130,7 @@ every 5 minutes. A pass logs one line:
 | `too-large` | bigger than `--max-object-bytes` (4 MiB) | raise the flag on the Deployment |
 | `bad-gzip: …` | the body claims gzip and is not | none: the bytes are evidence, leave them |
 | `no crash header` | a `crash/` body with no `=== UMVC3Hook crash` block | read the raw body |
+| `no replay header` | a `.tsr` body shorter than 384 bytes or not starting with `TSRP` | read the raw body |
 | anything else | usually a store or network error | read it, fix the cause, then requeue |
 
 After 5 attempts the object stops being due. To try it again once the cause is fixed:
