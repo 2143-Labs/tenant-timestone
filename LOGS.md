@@ -118,8 +118,10 @@ The restarted process runs one pass immediately (after the startup connect succe
 every 5 minutes. A pass logs one line:
 
 ```json
-{"msg":"pass","scanned":154,"inserted":1,"updated":153,"processed":1,"failed":0}
+{"msg":"pass","scanned":8830,"inserted":5,"updated":0,"processed":5,"failed":0,"took":"10.871s"}
 ```
+
+`updated` counts objects whose etag changed, so it is normally 0. `took` is how long the pass ran.
 
 ## When an object fails
 
