@@ -38,7 +38,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: registry.timestone.cloud.2143.me/timestone-logs:a54cfec # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:0098896 # image tag
           ports:
             - name: http
               containerPort: 8080
@@ -138,7 +138,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: loader
-          image: registry.timestone.cloud.2143.me/timestone-logs:a54cfec # image tag
+          image: registry.timestone.cloud.2143.me/timestone-logs:0098896 # image tag
           # The image's ENTRYPOINT is /logs, so the command is explicit.
           command: ["/logloader", "load", "--every=5m", "--batch=25"]
           env:
